@@ -35,20 +35,20 @@ def remove_empty_values(d):
     """
     return {k: v for k, v in d.items() if v}
 
+def is_organization(author):
+    '''
+    Only authors explicitly typed as organisations are organisations. A missing or unknown
+    type (e.g. every Bioconductor author) is far more often a person.
+    '''
+    return (author.get('type') or '').strip().lower() in ('organization', 'organisation')
+
+
 def get_single_author(author):
-    if author.get('type').lower() == 'person':
-        new_author = {
-        "@type": "schema:Person",
+    new_author = {
+        "@type": "schema:Organization" if is_organization(author) else "schema:Person",
         "schema:name": author.get('name'),
         "schema:email": author.get('email')
     }
-    else:  
-        new_author = {
-            "@type": "schema:Organization",
-            "schema:name": author.get('name'),
-            "schema:email": author.get('email')
-        }
-
     return remove_empty_values(new_author)
 
 
@@ -141,7 +141,6 @@ def get_reference_publication(citations):
     """
     refPubs = []    
     for citation in citations or []:
-        print(citation)
         name = citation.get('title')
         if citation.get('doi'):
             url = f"https://doi.org/{citation.get('doi')}"
@@ -166,7 +165,8 @@ def get_userDocumentation(documentations):
     userDocs = []
     for documentation in documentations or []:
         if documentation.get('type') == 'user' or documentation.get('type') == 'general':
-            name = documentation.get('title')
+            # Documentation items carry no title; their type is the best available name
+            name = documentation.get('title') or documentation.get('type')
             url = documentation.get('url')
             if name or url:
                 doc = {
@@ -236,19 +236,7 @@ def get_maintainer(authors):
     if authors:
         for author in authors:
             if author.get('maintainer') == True:
-                if author.get('type').lower() == 'person':
-                    new_maintainer = {
-                    "@type": "schema:Person",
-                    "schema:name": author.get('name'),
-                    "schema:email": author.get('email')
-                }
-                else:  
-                    new_maintainer = {
-                        "@type": "schema:Organization",
-                        "schema:name": author.get('name'),
-                        "schema:email": author.get('email')
-                    }
-                maintainers.append(remove_empty_values(new_maintainer))
+                maintainers.append(get_single_author(author))
         return maintainers
     else:
         return ""
@@ -259,9 +247,41 @@ def get_webpage(webpages):
     else:
         return ""
     
+# Human-readable categories for the Observatory tool types (bio.tools "toolType" labels).
+APPLICATION_CATEGORIES = {
+    'app': 'Desktop application',
+    'cmd': 'Command-line tool',
+    'db': 'Database portal',
+    'lib': 'Library',
+    'ontology': 'Ontology',
+    'plugin': 'Plugin',
+    'rest': 'Web API',
+    'script': 'Script',
+    'soap': 'Web service',
+    'sparql': 'SPARQL endpoint',
+    'suite': 'Suite',
+    'web': 'Web application',
+    'workbench': 'Workbench',
+    'workflow': 'Workflow',
+}
+
+
+def get_tool_types(types):
+    if isinstance(types, str):
+        types = [types]
+    return [t for t in types or [] if isinstance(t, str) and t in APPLICATION_CATEGORIES]
+
+
 def get_type(type):
-    value = f'htpps://openebench.bsc.es/bioschemas/oebtools#{type}'
-    return value
+    return f'https://openebench.bsc.es/bioschemas/oebtools#{type}'
+
+
+def get_additional_types(types):
+    return [get_type(t) for t in get_tool_types(types)]
+
+
+def get_application_categories(types):
+    return [APPLICATION_CATEGORIES[t] for t in get_tool_types(types)]
 
 def first_value(value):
     '''
@@ -276,25 +296,34 @@ def get_identifier(meta):
     return value
 
 
-def build_date():
-    # current date and time
-    now = datetime.now()
-
-    t = now.strftime("%H:%M:%S")
-    print("Time:", t)
-
-    s1 = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    return s1
+def get_date_modified(last_updated_at):
+    '''
+    The tool's last_updated_at as ISO 8601. The pipeline has stored it both as ISO
+    ("2026-09-22T10:06:42.557050") and as "22/05/2026 14:55:58".
+    '''
+    if isinstance(last_updated_at, datetime):
+        return last_updated_at.replace(microsecond=0).isoformat()
+    if not isinstance(last_updated_at, str) or not last_updated_at.strip():
+        return ""
+    value = last_updated_at.strip()
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00')).replace(microsecond=0).isoformat()
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(value, "%d/%m/%Y %H:%M:%S").isoformat()
+    except ValueError:
+        return ""
 
 def build_json_ld(meta):
     """
     Build JSON-LD from tool metadata
     """
-    print(meta)
     context =  {
         "schema": "https://schema.org/",
         "bs": "https://bioschemas.org/terms/",
+        "bioschemas": "https://bioschemas.org/terms/",
+        "edam": "http://edamontology.org/",
         "codemeta": "https://w3id.org/codemeta/",
         "rdf": "https://www.w3.org/1999/02/22-rdf-syntax-ns#",
         "rdfs": "https://www.w3.org/2000/01/rdf-schema#",
@@ -304,12 +333,12 @@ def build_json_ld(meta):
         "@context": context,
         "@type": "schema:SoftwareApplication",
         "schema:applicationSubcategory": get_keywords(meta.get('topics')),
-        "schema:additionalType": meta.get('type'),
+        "schema:additionalType": get_additional_types(meta.get('type')),
         "schema:name": meta.get('name'),
         "@id": get_identifier(meta),
         "schema:url": get_webpage(meta.get('webpage')),
         "schema:description": get_description(meta.get('description')),
-        "schema:applicationCategory": meta.get('type'),
+        "schema:applicationCategory": get_application_categories(meta.get('type')),
         "schema:operatingSystem": meta.get('os'),
         "schema:license":get_license(meta.get('license')),
         "schema:author": get_authors(meta.get('authors')),
@@ -323,7 +352,7 @@ def build_json_ld(meta):
         "schema:softwareHelp": get_help(meta.get('documentation')),
         "schema:requirements": meta.get('dependencies'),
         "schema:isAccessibleForFree": meta.get('registration_not_mandatory'),
-        "schema:dateModified": build_date(),
+        "schema:dateModified": get_date_modified(meta.get('last_updated_at')),
         "codemeta:referencePublication": get_reference_publication(meta.get('publication')),
         "codemeta:readme": get_readme(meta.get('documentation')),
         "maSMP:userDocumentation": get_userDocumentation(meta.get('documentation')),

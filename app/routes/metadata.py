@@ -68,9 +68,13 @@ async def tool_metadata(name: str = None, id: str = None, documentation_status: 
     if not tool:
         raise HTTPException(status_code=404, detail="Tool not found")
     tool_id = str(tool['_id'])
+    last_updated_at = tool.get('last_updated_at')
     tool = tool['data']
     if tool:
         tool['id'] = tool_id
+        # Sent back by the front end to POST /tools/jsonld (schema:dateModified)
+        if last_updated_at is not None:
+            tool['last_updated_at'] = str(last_updated_at)
         clean_edam_terms(tool)
         hydrate_fairsoft([tool], stats)
         if documentation_status:
@@ -139,8 +143,10 @@ async def get_all_tools():
 
 @router.post('/jsonld', tags=["tools"])
 async def tool_jsonld(request: Request):
-    tool = await request.json()
-    tool = tool['data']
+    body = await request.json()
+    tool = body['data']
+    if not tool.get('last_updated_at') and body.get('last_updated_at'):
+        tool['last_updated_at'] = body['last_updated_at']
     try:
         tool = prepareMetadataForEvaluation(tool)
         tool = build_json_ld(tool)
